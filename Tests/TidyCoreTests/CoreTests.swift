@@ -9,6 +9,7 @@ final class FakeStore: ListStore {
     var error: ListReadError?
     var writes = 0
     var beforeSecondRead: (() -> Void)?
+    var afterWrite: (() -> Void)?
     private var reads = 0
 
     init(_ apps: [(String, Bool, [String])]) {
@@ -40,7 +41,33 @@ final class FakeStore: ListStore {
     func write(_ data: Data) -> Bool {
         writes += 1
         self.data = data
+        afterWrite?()
         return true
+    }
+
+    /// What macOS does when a tool run from the app shows an icon: it records the tool in the
+    /// app's entry instead of the app itself.
+    func itemsComeFromTools(of id: String, at paths: [String]) {
+        var raw = try! PropertyListSerialization.propertyList(from: data, format: nil) as! [Any]
+        for index in stride(from: 0, to: raw.count, by: 2)
+        where ((raw[index] as? NSDictionary)?["bundle"] as? NSDictionary)?["_0"] as? String == id {
+            raw[index + 1] = [
+                "isAllowed": (raw[index + 1] as! NSDictionary)["isAllowed"] ?? true,
+                "menuItemLocations": paths.map { ["adhocBinary": ["_0": ["relative": $0]]] as [String: Any] },
+            ] as [String: Any]
+        }
+        data = try! PropertyListSerialization.data(fromPropertyList: raw, format: .binary, options: 0)
+    }
+
+    /// Whether `id`'s entry lists the app itself among its item locations.
+    func lists(_ id: String) -> Bool {
+        let raw = try! PropertyListSerialization.propertyList(from: data, format: nil) as! [Any]
+        for index in stride(from: 0, to: raw.count, by: 2)
+        where ((raw[index] as? NSDictionary)?["bundle"] as? NSDictionary)?["_0"] as? String == id {
+            let locations = (raw[index + 1] as? NSDictionary)?["menuItemLocations"] as? [Any] ?? []
+            return locations.contains { (($0 as? NSDictionary)?["bundle"] as? NSDictionary)?["_0"] as? String == id }
+        }
+        return false
     }
 
     var state: [String: Bool] {
@@ -119,6 +146,53 @@ struct EngineTests {
         let engine = engine(store)
         #expect(engine.apply(hidden: ["a"]).status == .unsupported)
         #expect(store.writes == 0)
+    }
+
+    let tool = "file:///private/tmp/probe"
+
+    @Test func hidesAnAppWhoseEntryDoesNotListItself() {
+        // macOS first recorded the app through a tool run from its terminal, which leaves the app itself out.
+        let store = FakeStore([("a", false, []), ("b", true, [])])
+        store.itemsComeFromTools(of: "a", at: [tool])
+        let engine = engine(store)
+        #expect(engine.apply(hidden: ["a"]).status == .ready)
+        #expect(store.writes == 1 && store.lists("a"))
+        #expect(store.state == ["a": false, "b": true])
+        // The switch was already off; TidyBar has nothing of its own to turn back on.
+        #expect(engine.ledger.isEmpty)
+    }
+
+    @Test func listsTheAppAgainOnceMacOSDropsIt() {
+        let store = FakeStore([("a", true, []), ("b", true, [])])
+        let engine = engine(store)
+        engine.apply(hidden: ["a", "b"])
+        store.itemsComeFromTools(of: "a", at: [tool])
+        let outcome = engine.apply(hidden: ["a", "b"])
+        #expect(outcome.status == .ready && outcome.wrote)
+        #expect(store.lists("a") && store.state == ["a": false, "b": false])
+        #expect(engine.ledger == ["a", "b"])
+    }
+
+    @Test func showsTheAppItListedAgain() {
+        let store = FakeStore([("a", true, []), ("b", true, [])])
+        let engine = engine(store)
+        engine.apply(hidden: ["a", "b"])
+        store.itemsComeFromTools(of: "a", at: [tool])
+        #expect(engine.restoreAll())
+        #expect(store.state == ["a": true, "b": true])
+        #expect(store.lists("a"))
+        #expect(engine.ledger.isEmpty)
+    }
+
+    @Test func givesUpOnAnAppMacOSKeepsUnlisting() {
+        let store = FakeStore([("a", false, [])])
+        store.itemsComeFromTools(of: "a", at: [tool])
+        // An answer to every write that drops the line again must not turn into a ping-pong.
+        store.afterWrite = { store.itemsComeFromTools(of: "a", at: [tool]) }
+        let engine = engine(store)
+        for _ in 0...SwitchEngine.listAgainLimit { engine.apply(hidden: ["a"]) }
+        #expect(store.writes == SwitchEngine.listAgainLimit)
+        #expect(engine.apply(hidden: ["a"]).status == .ready)
     }
 
     @Test func settingsWinsOnlyWhileTheUserIsThere() {

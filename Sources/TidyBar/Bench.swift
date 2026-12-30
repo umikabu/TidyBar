@@ -19,7 +19,8 @@ enum Bench {
         let drawn = pid.flatMap { pid in StatusItems.items(pid: pid).first.map { StatusItems.isDrawn($0, pid: pid) != nil } }
         let off = engine.entries.filter { !$0.isAllowed }.map(\.bundleID).sorted().joined(separator: " ")
         let line =
-            "status \(engine.status) allowed \(entry.map { "\($0.isAllowed)" } ?? "unlisted") running \(pid != nil) "
+            "status \(engine.status) allowed \(entry.map { "\($0.isAllowed)" } ?? "unlisted") "
+            + "listed \(entry?.listsItself ?? false) running \(pid != nil) "
             + "drawn \(drawn.map { "\($0)" } ?? "no item") off [\(off)]"
         let url = URL(fileURLWithPath: NSHomeDirectory()).appending(path: "Library/Logs/TidyBar-bench.log")
         try? line.write(to: url, atomically: true, encoding: .utf8)

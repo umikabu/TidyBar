@@ -34,6 +34,7 @@ macOS 27 draws the whole menu bar in one window, so an app can no longer move ot
 
 - It records each switch before turning it off, turns them all back on when it quits, and repairs them at the next launch after a crash.
 - It leaves switches you turned off yourself alone.
+- macOS applies a switch only to what it has recorded for an app. When a tool run from the app, such as a script from its terminal, has shown an icon, the app itself is missing there; TidyBar puts it back.
 - If macOS changes the format of the list, TidyBar writes nothing.
 - Hold ⌥ while opening TidyBar to keep every icon visible.
 

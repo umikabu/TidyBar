@@ -21,6 +21,9 @@ public final class SwitchEngine {
     private let defaults: UserDefaults
     private let ownBundleID: String
     private static let ledgerKey = "switchedOffByTidyBar"
+    /// Times per run TidyBar lists one app in its own entry again.
+    static let listAgainLimit = 3
+    private var listedAgain: [String: Int] = [:]
 
     public private(set) var status: Status = .noList
     public private(set) var entries: [TrackedList.Entry] = []
@@ -65,6 +68,7 @@ public final class SwitchEngine {
             var outcome = Outcome()
             let owned = ledger
             let state = Dictionary(list.entries.map { ($0.bundleID, $0.isAllowed) }, uniquingKeysWith: { $0 || $1 })
+            let listed = Dictionary(list.entries.map { ($0.bundleID, $0.listsItself) }, uniquingKeysWith: { $0 && $1 })
 
             var wanted: Set<String> = []
             for id in hidden where canSwitch(id) {
@@ -83,8 +87,14 @@ public final class SwitchEngine {
             let turnOn = owned.subtracting(wanted).filter { state[$0] == false }
             // An entry missing from the list stays recorded: macOS may list it again.
             let settled = owned.subtracting(wanted).filter { state[$0] == true }
+            // Off, but the entry does not list the app itself, so macOS leaves its own icon on.
+            // macOS drops the line again whenever a tool run from the app shows an icon; TidyBar
+            // puts it back, but never argues with a macOS that will not keep it.
+            let listAgain = wanted.filter {
+                state[$0] == false && listed[$0] != true && listedAgain[$0, default: 0] < Self.listAgainLimit
+            }
 
-            guard !turnOff.isEmpty || !turnOn.isEmpty else {
+            guard !turnOff.isEmpty || !turnOn.isEmpty || !listAgain.isEmpty else {
                 if !settled.isEmpty { ledger = owned.subtracting(settled) }
                 return outcome
             }
@@ -93,7 +103,7 @@ public final class SwitchEngine {
             ledger = owned.union(turnOff).subtracting(settled)
 
             var next = list
-            next.set(false, for: turnOff)
+            next.set(false, for: turnOff.union(listAgain))
             next.set(true, for: turnOn)
             guard let encoded = try? next.encoded() else {
                 ledger = owned
@@ -104,6 +114,7 @@ public final class SwitchEngine {
                 continue
             }
             guard store.write(encoded), let (_, after) = load() else { return fail() }
+            for id in listAgain { listedAgain[id, default: 0] += 1 }
 
             let now = Dictionary(after.entries.map { ($0.bundleID, $0.isAllowed) }, uniquingKeysWith: { $0 || $1 })
             ledger = ledger.subtracting(turnOn.filter { now[$0] == true })
